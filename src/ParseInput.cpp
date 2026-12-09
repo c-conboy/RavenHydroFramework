@@ -36,6 +36,7 @@
 #include "EnKF.h"
 #include "AgeTracers.h"
 #include "FrozenGround.h"
+#include "BlowingSnow.h"
 
 bool ParseMainInputFile        (CModel *&pModel, optStruct &Options);
 bool ParseClassPropertiesFile  (CModel *&pModel, const optStruct &Options, bool &terrain_required);
@@ -314,6 +315,7 @@ bool ParseMainInputFile (CModel     *&pModel,
   Options.ave_hydrograph          =true;
   Options.write_reservoir         =false;
   Options.write_reservoirMB       =false;
+  Options.write_reservoirMB_SBID  =DOESNT_EXIST;
   Options.write_basinfile         =false;
   Options.write_basinauto         =false;
   Options.write_interp_wts        =false;
@@ -2108,9 +2110,12 @@ bool ParseMainInputFile (CModel     *&pModel,
       break;
     }
     case(173):  //--------------------------------------------
-    {/*:WriteReservoirMBFile*/
+    {/*:WriteReservoirMBFile [optional SBID]*/
       if(Options.noisy) { cout <<"Write Reservoir Mass Balance File ON"<<endl; }
       Options.write_reservoirMB=true;
+      if (Len>=2){
+        Options.write_reservoirMB_SBID=s_to_ll(s[1]); //only works for .csv, not .nc
+      }
       break;
     }
     case(174):  //--------------------------------------------
@@ -3073,14 +3078,26 @@ bool ParseMainInputFile (CModel     *&pModel,
     }
     case(235):  //----------------------------------------------
     {/*Blowing snow redistribution & Sublimation
-       :BlowingSnow PBSM MULTIPLE MULTIPLE*/
+       :BlowingSnow BLOWING_SIMPLE MULTIPLE MULTIPLE*/
       if (Options.noisy){cout <<"Blowing Snow process"<<endl;}
       if (Len<4){ImproperFormatWarning(":BlowingSnow",p,Options.noisy); break;}
-      FromToErrorCheck(":Recharge",s[2],s[3],MULTIPLE_SVTYPE,MULTIPLE_SVTYPE,pModel,pStateVar);
-      CmvPrairieBlowingSnow::GetParticipatingStateVarList(PBSM_FULL,tmpS,tmpLev,tmpN);
-      pModel->AddStateVariables(tmpS,tmpLev,tmpN);
+      FromToErrorCheck(":BlowingSnow",s[2],s[3],MULTIPLE_SVTYPE,MULTIPLE_SVTYPE,pModel,pStateVar);
+      if (!strcmp(s[1],"PBSM"))
+      {
+        CmvPrairieBlowingSnow::GetParticipatingStateVarList(PBSM_FULL,tmpS,tmpLev,tmpN);
+        pModel->AddStateVariables(tmpS,tmpLev,tmpN);
 
-      pMover = new CmvPrairieBlowingSnow(PBSM_FULL, pModel);
+        pMover = new CmvPrairieBlowingSnow(PBSM_FULL, pModel);
+      }
+      else if (!strcmp(s[1],"BLOWING_SIMPLE")){
+        CmvBlowingSnow::GetParticipatingStateVarList(BLOWING_SIMPLE,tmpS,tmpLev,tmpN);
+        pModel->AddStateVariables(tmpS,tmpLev,tmpN);
+
+        pMover = new CmvBlowingSnow(BLOWING_SIMPLE,pModel);
+      }
+      else {
+        ExitGracefully("ParseMainInputFile: Unrecognized blowing snow algorithm",BAD_DATA_WARN); break;
+      }
       AddProcess(pModel, pMover, pProcGroup);
       break;
     }

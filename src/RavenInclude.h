@@ -851,6 +851,7 @@ enum res_constraint
   RC_OVERRIDE_FLOW,
   RC_DRY_RESERVOIR,
   RC_MANAGEMENT,    //from management optimization
+  RC_NATURALIZED,
   RC_DZTR
 };
 
@@ -920,6 +921,7 @@ enum sv_type
 
   CONVOLUTION,             ///< [mm] Convolution storage - for conceptual models with intermediate convolution steps
   CONV_STOR,               ///< [mm] Convolution sub-storage - tracks internal water mass for convolution
+  CONV_INCREM,             ///< [-] integer convolution increment - tracks how many time steps worth of storage in CONV_STOR[0] 
 
   // Distribution tracking variables
   MIN_DEP_DEFICIT,         ///< [mm or -1..0] Minimum depression deficit (describes deficit distribution), =-percent full if negative
@@ -955,6 +957,7 @@ enum sv_type
   SNOW_AGE,                ///< [d] snow age, in days
   SNODRIFT_TEMP,           ///< [C] temperature of drifting snow
   SNOW_DRIFT,              ///< [mm as SWE] drifting snow storage
+  SNOW_AVAIL,              ///< [mm as SWE] snow which is available for blowing/suspension
   ICE_THICKNESS,           ///< [mm as SWE] lake ice thickness
 
   SNOW_ALBEDO,             ///< [-] Snow Surface albedo
@@ -977,6 +980,7 @@ enum sv_type
   // Special - internal flags
   STREAMFLOW,              ///< only used for referencing in data assimilation
   RESERVOIR_STAGE,         ///< only used for referencing in data assimilation
+
   UNRECOGNIZED_SVTYPE,     ///< Unrecognized type of state variable
   MULTIPLE_SVTYPE,         ///< Multiple State variables (for parsing)
   USERSPEC_SVTYPE          ///< User specified state variable type (for parsing)
@@ -1197,6 +1201,7 @@ struct optStruct
   bool             write_gwflow;      		    ///< true if GWFlow.csv is written
   bool             write_reservoir;           ///< true if ReservoirStages.csv is written
   bool             write_reservoirMB;         ///< true if ReservoirMassBalance.csv is written
+  long long        write_reservoirMB_SBID;    ///< if !=-1, ReservoirMassBalance.csv only includes this specified reservoir
   bool             write_waterlevels;         ///< true if WaterLevels.csv is written
   bool             ave_hydrograph;            ///< true if average flows over timestep are reported in hydrograph output
   bool             write_exhaustiveMB;        ///< true if exhaustive mass balance diagnostics are written

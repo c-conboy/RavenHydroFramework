@@ -20,6 +20,7 @@ enum termtype
   TERM_TS,        //< time series @ts(name,n)
   TERM_LT,        //< lookup table @lookup(x)
   TERM_DLT,       //< lookup table derivative @dlookup(x)
+  TERM_2DLT,      //< 2D lookup table @2Dlookup(x,y)
   TERM_HRU,       //< state variable @HRU_var(SNOW,2345)
   TERM_SB,        //< state variable @SB_var(SNOW,234)
   TERM_CONST,     //< constant
@@ -57,7 +58,8 @@ struct expressionTerm
 
   double        value;           //< constant value or conversion multiplier
   CTimeSeries  *pTS;             //< pointer to time series, if this is a named time series
-  CLookupTable *pLT;             //< pointer to lookup table, if this is a named time series
+  CLookupTable *pLT;             //< pointer to lookup table, if this is a named lookup table
+  C2DLookupTable *p2DLT;         //< pointer to 2D lookup table, if this is a named lookup table
   bool          is_nested;       //< true if nested within (i.e., an argument to) another term
   int           timeshift;       //< for time series (+ or -) or lookback value (+)
   int           DV_ind;          //< index of decision variable

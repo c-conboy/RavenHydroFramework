@@ -59,6 +59,10 @@ void CReservoir::BaseConstructor(const string Name,const long long SBID)
   _aDownDemands=NULL;
   _demand_mult=1.0;
 
+  _naturalize=false;
+
+  _target_lookahead=0;
+
   _Qoptimized=RAV_BLANK_DATA;
   _aQdelivered=NULL;
   _aQreturned =NULL;
@@ -93,6 +97,7 @@ void CReservoir::BaseConstructor(const string Name,const long long SBID)
   _assimilate_stage=false;
   _assim_blank=true;
   _pObsStage=NULL;
+  _pObsFlow=NULL;
   _DAadjust=0.0;
   _DAadjust_last=0.0;
 
@@ -804,7 +809,7 @@ void CReservoir::Initialize(const optStruct &Options)
     }
     _Qout=max(Qoverride,Qmin);
   }
-
+  _target_lookahead=max(_target_lookahead,Options.timestep);
 }
 //////////////////////////////////////////////////////////////////
 /// \brief Initializes SB demand members AFTER RVM FILE READ
@@ -1164,7 +1169,29 @@ void CReservoir::TurnOnAssimilation(const CTimeSeriesABC *pObs)
   _assimilate_stage=true;
   _pObsStage=pObs;
 }
-
+//////////////////////////////////////////////////////////////////
+/// \brief set target lookahead duration, in days
+//
+void CReservoir::SetTargetLookahead(const double &lookahead,const optStruct &Options)
+{
+  _target_lookahead=max(lookahead,Options.timestep); //default is lookahead = 1 timestep
+}
+//////////////////////////////////////////////////////////////////
+/// \brief Naturalize flows by simply passing inflows+P-ET
+//
+void CReservoir::NaturalizeFlows()
+{
+  _naturalize=true;
+}
+//////////////////////////////////////////////////////////////////
+/// \brief Naturalize flows by estimating inflow from observational data
+//
+void CReservoir::NaturalizeFlows(const CTimeSeriesABC *pObsStage, const CTimeSeriesABC *pObsFlow)
+{
+  _naturalize=true;
+  _pObsStage=pObsStage;
+  _pObsFlow =pObsFlow;
+}
 //////////////////////////////////////////////////////////////////
 /// \brief sets parameters for Dynamically zoned target release model
 //
@@ -1470,6 +1497,7 @@ void  CReservoir::SetInitialFlow(const double &initQ,const double &initQlast,con
   _Qout=GetWeirOutflow(_stage,weir_adj);
   for (int i = 0; i < _nControlStructures; i++) {
     _aQstruct[i]=_pControlStructures[i]->GetOutflow(_stage,_stage,_aQstruct_last[i],tt);
+    _aQstruct_last[i]=_aQstruct[i];
   }
   //}
   //else if(_pDZTR!=NULL) {
@@ -1481,7 +1509,7 @@ void  CReservoir::SetInitialFlow(const double &initQ,const double &initQlast,con
 }
 
 //////////////////////////////////////////////////////////////////
-/// \brief sets flow rates of control structure i
+/// \brief sets flow rates of control structure i (called from .rvc read)
 /// \param i [in] control structure index (assumed between 0...nControlStructures)
 /// \param Q [in] initial flow rate [m3/s]
 /// \param Qlast [in] flow rate [m3/s] at start of time step
@@ -1570,12 +1598,14 @@ double  CReservoir::RouteWater(const double &Qin_old,
 
   int nn=(int)((tt.model_time+TIME_CORRECTION)/tstep);//current timestep index
 
+  int lookahead_inc=(int)rvn_floor((_target_lookahead-Options.timestep+TIME_CORRECTION)/Options.timestep);
+
   if(_pWeirHeightTS  !=NULL){ weir_adj   =_pWeirHeightTS->  GetSampledValue(nn);}
   if(_pMaxStageTS    !=NULL){ stage_limit=_pMaxStageTS->    GetSampledValue(nn);}
   if(_pOverrideQ     !=NULL){ Qoverride  =_pOverrideQ->     GetSampledValue(nn);}
   if(_pMinStageTS    !=NULL){ min_stage  =_pMinStageTS->    GetSampledValue(nn);}
   if(_pMinStageFlowTS!=NULL){ Qminstage  =_pMinStageFlowTS->GetSampledValue(nn);}
-  if(_pTargetStageTS !=NULL){ htarget    =_pTargetStageTS-> GetSampledValue(nn);}
+  if(_pTargetStageTS !=NULL){ htarget    =_pTargetStageTS-> GetSampledValue(nn+lookahead_inc);}
   if(_pMaxQIncreaseTS!=NULL){ Qdelta     =_pMaxQIncreaseTS->GetSampledValue(nn);}
   if(_pMaxQDecreaseTS!=NULL){ Qdelta_dec =_pMaxQDecreaseTS->GetSampledValue(nn);}
   if(_pQminTS        !=NULL){ Qmin       =_pQminTS->        GetSampledValue(nn);}
@@ -1651,7 +1681,15 @@ double  CReservoir::RouteWater(const double &Qin_old,
     }
   }
 
-  double gamma=V_old+((Qin_old+Qin_new)-_Qout+2.0*precip-ET*A_old-seep_old-(ext_old+ext_new))/2.0*(tstep*SEC_PER_DAY);//[m3]
+  double divert=0;
+  long long downID1=DOESNT_EXIST;
+  if (_pDownSB!=NULL){downID1=_pDownSB->GetID();}
+  for(int i=0; i<_nControlStructures; i++) {
+    if(_pControlStructures[i]->GetTargetBasinID()!=downID1) {
+      divert+=_aQstruct[i]; //adjust main outflow for diversions elsewhere
+    }
+  }
+  double gamma=V_old+((Qin_old+Qin_new)-(_Qout+divert)+2.0*precip-ET*A_old-seep_old-(ext_old+ext_new))/2.0*(tstep*SEC_PER_DAY);//[m3]
   if(gamma<0)
   {//reservoir dried out; no solution available. (f is always >0, so gamma must be as well)
    //only remaining filling action is via seepage, which is likely not enough, and Q_out_new can't be negative
@@ -1728,10 +1766,15 @@ double  CReservoir::RouteWater(const double &Qin_old,
     double V_targ=GetVolume(htarget);
     double A_targ=GetArea(htarget);
     double seep_targ = _seepage_const*(htarget-_local_GW_head);
-    Qtarget = -2 * (V_targ - V_old) / (tstep*SEC_PER_DAY) + (-_Qout + (Qin_old + Qin_new) +2.0*precip - ET*(A_old + A_targ) - (seep_old+seep_targ) - (ext_old + ext_new));//[m3/s]
+    if (_target_lookahead>Options.timestep){
+      Qtarget = 2 * (V_old-V_targ) / (_target_lookahead*SEC_PER_DAY) + (-_Qout + (Qin_old + Qin_new) +2.0*precip - ET*(A_old + A_targ) - (seep_old+seep_targ) - (ext_old + ext_new));//[m3/s]
+    }
+    else{//instantaneous - this timestep
+      Qtarget = 2 * (V_old-V_targ) / (            tstep*SEC_PER_DAY) + (-_Qout + (Qin_old + Qin_new) +2.0*precip - ET*(A_old + A_targ) - (seep_old+seep_targ) - (ext_old + ext_new));//[m3/s]
+    }
     Qtarget=max(Qtarget,Qminstage);
     if(Qtarget>_Qout) {
-      Qtarget = w*Qtarget+(1-w)*_Qout; //softer move towards goal - helps with stage undershoot -you can always remove more...
+      Qtarget = w*Qtarget+(1-w)*_Qout; //softer move towards goal - helps with stage undershoot -you can always remove more... (not needed with lookahead?)
     }
     constraint=RC_TARGET; //target stage
   }
@@ -1763,6 +1806,23 @@ double  CReservoir::RouteWater(const double &Qin_old,
     }
   }
 
+  // special correction - naturalized flows estimated from observational mass balance
+  //---------------------------------------------------------------------------------------------
+  if ((_naturalize) && (_pObsFlow!=NULL))
+  {
+    Qmin=0;
+    Qmax=ALMOST_INF;
+    double h_obs    =_pObsStage->GetSampledValue(nn); 
+    double h_obs_end=_pObsStage->GetSampledValue(nn+1);
+    double Qout_obs =_pObsFlow ->GetSampledValue(nn); //mean flow over timestep
+    double dSdt=(GetVolume(h_obs)+GetVolume(h_obs_end))/tstep;
+    Qoverride=Qout_obs+dSdt+0.5*(ext_old + ext_new)+ET*0.5*(A_old+GetArea(h_obs_end))-precip+seep_old; //avg over time step
+  }
+  else if (_naturalize)
+  {
+    Qoverride= 0.5*(Qin_old + Qin_new)+0.5*(ext_old + ext_new)-ET*(A_old)+precip-seep_old; //avg over time step
+  }
+
   //special correction - flow overridden or minimum/maximum flow violated - minimum/maximum flow takes priority
   //---------------------------------------------------------------------------------------------
   if ((Qoverride!=RAV_BLANK_DATA) || (res_outflow<Qmin) || (res_outflow>Qmax))
@@ -1771,13 +1831,16 @@ double  CReservoir::RouteWater(const double &Qin_old,
       if((constraint!=RC_MAX_FLOW_INCREASE) &&
          (constraint!=RC_MAX_FLOW_DECREASE) &&
          (constraint!=RC_MIN_STAGE)) { constraint=RC_OVERRIDE_FLOW; } //Specified override flow
+      if (_naturalize){
+        constraint=RC_NATURALIZED;
+      }
       if (Options.management_optimization)
       {
         constraint=RC_MANAGEMENT;
         res_outflow=Qoverride;
       }
       else{
-        res_outflow=max(2*Qoverride-_Qout,Qminstage); //Qoverride is avg over dt, res_outflow is end of dt
+        res_outflow=max(2*Qoverride-_Qout,Qminstage); //Qoverride is avg over dt, but res_outflow is end of dt
       }
     }
 
@@ -1831,8 +1894,12 @@ double  CReservoir::RouteWater(const double &Qin_old,
     res_outflow=outflow_nat;
     stage_new  =stage_nat;
   }
-  // ======================================================================================
 
+  //special correction : exceeded capacity curve \todo[funct]
+  //---------------------------------------------------------------------------------------
+
+  // ======================================================================================
+  // NOTE: res_outflow is outflow from all control structures that release downstream, including primary outlet
   double total_outflow=res_outflow;
   long long downID=DOESNT_EXIST;
   if (_pDownSB!=NULL){downID=_pDownSB->GetID();}
